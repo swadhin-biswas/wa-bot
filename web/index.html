@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>CIRCEWA</title>
+<style>
+:root{
+  --bg:#0a0e0d; --panel:#101614; --panel2:#16201d; --line:#22302b;
+  --text:#e7efec; --muted:#8ba39b; --accent:#6ee7b7; --accent2:#0f7a5a;
+  --out:#0d3d2f; --in:#17201e; --danger:#f87171; --warn:#fbbf24;
+  --radius:16px;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+#app{display:flex;height:100dvh;overflow:hidden}
+
+/* ---------- sidebar ---------- */
+#sidebar{width:360px;min-width:360px;border-right:1px solid var(--line);
+  display:flex;flex-direction:column;background:var(--panel)}
+.side-head{padding:14px 14px 10px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;letter-spacing:.4px;font-size:17px}
+.logo{color:var(--accent);font-size:20px}
+.dot{width:9px;height:9px;border-radius:50%;background:#555;margin-left:auto;transition:background .3s}
+.dot.ok{background:var(--accent);box-shadow:0 0 8px var(--accent)}
+.dot.warn{background:var(--warn)}
+.dot.bad{background:var(--danger)}
+#search{margin-top:12px;width:100%;padding:10px 12px;border-radius:12px;border:1px solid var(--line);
+  background:var(--panel2);outline:none}
+#search:focus{border-color:var(--accent2)}
+.list{flex:1;overflow-y:auto;overscroll-behavior:contain}
+
+.chat-item{display:flex;gap:11px;padding:11px 14px;cursor:pointer;border-bottom:1px solid #182220}
+.chat-item:hover,.chat-item.active{background:var(--panel2)}
+.avatar{width:42px;height:42px;min-width:42px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font-weight:700;font-size:15px;color:#06231a}
+.chat-item .meta{flex:1;min-width:0}
+.chat-item .top{display:flex;justify-content:space-between;gap:8px}
+.chat-item .name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-item .time{font-size:11px;color:var(--muted);white-space:nowrap}
+.chat-item .preview{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.badge-count{background:var(--accent2);color:#eafff6;border-radius:10px;padding:1px 7px;font-size:11px}
+
+/* ---------- chat ---------- */
+.chat-pane{flex:1;display:flex;flex-direction:column;min-width:0;
+  background:radial-gradient(1200px 600px at 20% -10%,#12211c 0%,var(--bg) 60%)}
+.chat-pane.hidden{display:none}
+.chat-head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);
+  background:rgba(16,22,20,.9);backdrop-filter:blur(8px)}
+.chat-title .name{font-weight:600}
+.chat-title .sub{font-size:12px;color:var(--muted)}
+.icon-btn{background:none;border:0;font-size:26px;line-height:1;padding:4px 8px;cursor:pointer;color:var(--muted)}
+.icon-btn:hover{color:var(--text)}
+#back{display:none}
+
+.messages{flex:1;overflow-y:auto;padding:16px 14px 8px;display:flex;flex-direction:column;gap:4px}
+.day{align-self:center;margin:12px 0 6px;font-size:11px;color:var(--muted);
+  background:var(--panel2);padding:3px 10px;border-radius:10px;border:1px solid var(--line)}
+.msg{max-width:min(78%,560px);padding:8px 11px 6px;border-radius:14px;position:relative;
+  word-wrap:break-word;overflow-wrap:anywhere;animation:pop .12s ease-out}
+@keyframes pop{from{transform:translateY(3px);opacity:.4}to{transform:none;opacity:1}}
+.msg.in{align-self:flex-start;background:var(--in);border-bottom-left-radius:4px}
+.msg.out{align-self:flex-end;background:var(--out);border-bottom-right-radius:4px}
+.msg .sender{font-size:11px;font-weight:700;color:var(--accent);margin-bottom:2px}
+.msg .stamp{float:right;margin:6px 0 0 10px;font-size:10px;color:var(--muted)}
+.msg .text{white-space:pre-wrap}
+.msg img.media{display:block;max-width:270px;width:100%;border-radius:10px;margin:4px 0;cursor:zoom-in;background:#000}
+.msg a.file{display:inline-flex;gap:8px;align-items:center;margin:4px 0;padding:8px 10px;border-radius:10px;
+  background:#0b1210;border:1px solid var(--line);color:var(--accent);text-decoration:none;font-size:13px}
+.badge{display:inline-block;margin-top:5px;margin-right:4px;font-size:10px;letter-spacing:.3px;
+  padding:2px 7px;border-radius:8px}
+.badge.vo{background:#42330c;color:var(--warn);border:1px solid #6b5410}
+.badge.del{background:#3a1414;color:var(--danger);border:1px solid #632121}
+
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  color:var(--muted);padding:40px;text-align:center}
+.empty .big{font-size:44px;opacity:.5}
+
+.composer{display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));
+  border-top:1px solid var(--line);background:var(--panel)}
+#input{flex:1;padding:11px 14px;border-radius:22px;border:1px solid var(--line);background:var(--panel2);outline:none}
+#input:focus{border-color:var(--accent2)}
+.send-btn{width:46px;height:46px;border-radius:50%;border:0;background:var(--accent2);cursor:pointer;
+  font-size:18px;display:flex;align-items:center;justify-content:center}
+.send-btn:active{transform:scale(.95)}
+
+/* ---------- viewer ---------- */
+.viewer{position:fixed;inset:0;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;
+  flex-direction:column;gap:12px;z-index:50;padding:20px}
+.viewer.hidden{display:none}
+.viewer img{max-width:100%;max-height:calc(100dvh - 110px);object-fit:contain;border-radius:8px}
+#viewerBar{display:flex;gap:14px;align-items:center}
+#viewerBar a,#viewerBar button{color:var(--accent);background:none;border:1px solid var(--line);
+  padding:8px 14px;border-radius:10px;text-decoration:none;cursor:pointer}
+
+/* ---------- mobile ---------- */
+@media (max-width:760px){
+  #sidebar{width:100%;min-width:0;border-right:0}
+  .chat-pane{position:fixed;inset:0;z-index:20}
+  #back{display:block}
+  .msg{max-width:86%}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <header class="side-head">
+      <div class="brand"><span class="logo">◉</span> CIRCEWA <span id="dot" class="dot" title="engine status"></span></div>
+      <input id="search" placeholder="Search everything…" autocomplete="off" spellcheck="false">
+    </header>
+    <div id="list" class="list"></div>
+  </aside>
+
+  <main id="chatPane" class="chat-pane hidden">
+    <header class="chat-head">
+      <button id="back" class="icon-btn" aria-label="Back">‹</button>
+      <div class="avatar" id="chatAvatar">?</div>
+      <div class="chat-title">
+        <div class="name" id="chatName">Chat</div>
+        <div class="sub" id="chatSub"></div>
+      </div>
+    </header>
+    <div id="messages" class="messages"></div>
+    <form id="composer" class="composer">
+      <input id="input" placeholder="Message" autocomplete="off">
+      <button class="send-btn" type="submit" aria-label="Send">➤</button>
+    </form>
+  </main>
+
+  <div id="viewer" class="viewer hidden">
+    <img id="viewerImg" alt="">
+    <div id="viewerBar">
+      <a id="viewerDl" download>Save</a>
+      <button id="viewerClose" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const TOKEN = new URLSearchParams(location.search).get("token") || "";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => (
+  {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const api = (path, opts) => fetch(path + (path.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(TOKEN), opts);
+
+const jidNum = (j) => String(j || "").split("@")[0];
+const isGroup = (j) => String(j || "").includes("@g.us");
+const isStatus = (j) => String(j || "").startsWith("status@broadcast");
+const chatLabel = (j) => isStatus(j) ? "Status updates" : isGroup(j) ? "Group · " + jidNum(j) : "+" + jidNum(j);
+const initials = (j) => isStatus(j) ? "ST" : isGroup(j) ? "#" : jidNum(j).slice(-2);
+const hueFor = (j) => { let h = 0; for (const c of String(j)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const avatarStyle = (j) => `background:hsl(${hueFor(j)},60%,72%)`;
+const fmtTime = (ts) => new Date(ts).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+const fmtDay = (ts) => {
+  const d = new Date(ts), now = new Date();
+  const same = (a,b) => a.toDateString() === b.toDateString();
+  if (same(d, now)) return "Today";
+  const y = new Date(now); y.setDate(y.getDate() - 1);
+  if (same(d, y)) return "Yesterday";
+  return d.toLocaleDateString([], {day:"numeric", month:"short", year:"numeric"});
+};
+
+let currentChat = null;
+let chats = [];
+let searchMode = false;
+let msgTimer = null;
+
+/* ---------- status ---------- */
+async function loadStatus() {
+  try {
+    const s = await (await api("/api/status")).json();
+    const dot = $("dot");
+    dot.className = "dot " + (s.connected ? "ok" : s.paired ? "warn" : "bad");
+    dot.title = s.connected ? "connected" : s.paired ? "paired, offline" : "not paired";
+  } catch (e) { $("dot").className = "dot bad"; }
+}
+
+/* ---------- chat list ---------- */
+async function loadChats() {
+  if (searchMode) return;
+  try { chats = await (await api("/api/chats")).json(); } catch (e) { return; }
+  renderChats();
+}
+
+function renderChats() {
+  const list = $("list");
+  if (!chats.length) {
+    list.innerHTML = `<div class="empty"><div class="big">◉</div><div>No archived messages yet.</div>
+      <div style="font-size:12px">Pair this device and messages will appear here automatically.</div></div>`;
+    return;
+  }
+  list.innerHTML = chats.map(c => `
+    <div class="chat-item ${currentChat === c.chat ? "active" : ""}" data-chat="${esc(c.chat)}">
+      <div class="avatar" style="${avatarStyle(c.chat)}">${esc(initials(c.chat))}</div>
+      <div class="meta">
+        <div class="top"><span class="name">${esc(c.last_push || chatLabel(c.chat))}</span>
+          <span class="time">${fmtTime(c.last_ts)}</span></div>
+        <div class="preview">${esc(c.last_text || c.last_type)}</div>
+      </div>
+      <div class="badge-count">${c.count}</div>
+    </div>`).join("");
+  list.querySelectorAll(".chat-item").forEach(el =>
+    el.addEventListener("click", () => openChat(el.dataset.chat)));
+}
+
+/* ---------- chat ---------- */
+function openChat(chat) {
+  currentChat = chat;
+  $("chatPane").classList.remove("hidden");
+  $("chatName").textContent = chatLabel(chat);
+  $("chatSub").textContent = chat;
+  $("chatAvatar").textContent = initials(chat);
+  $("chatAvatar").setAttribute("style", avatarStyle(chat));
+  $("messages").innerHTML = "";
+  loadMessages(true);
+  clearInterval(msgTimer);
+  msgTimer = setInterval(() => loadMessages(false), 3000);
+  if (searchMode) { searchMode = false; $("search").value = ""; loadChats(); }
+}
+
+async function loadMessages(scroll) {
+  if (!currentChat) return;
+  let data;
+  try { data = await (await api(`/api/messages?chat=${encodeURIComponent(currentChat)}&limit=300`)).json(); }
+  catch (e) { return; }
+  renderMessages(data, scroll);
+}
+
+function renderMessages(msgs, scroll) {
+  const box = $("messages");
+  // Hide protocol/noise rows and anything with no user-visible content.
+  msgs = msgs.filter(m => !(m.type === "protocol" || m.type === "other") &&
+    (m.text || m.caption || m.media_hash));
+  if (!msgs.length) {
+    box.innerHTML = `<div class="empty"><div class="big">💬</div><div>Nothing archived in this chat yet.</div></div>`;
+    return;
+  }
+  let lastDay = "";
+  const html = msgs.map(m => {
+    let out = "";
+    const day = fmtDay(m.ts);
+    if (day !== lastDay) { out += `<div class="day">${esc(day)}</div>`; lastDay = day; }
+    const cls = m.from_me ? "out" : "in";
+    let media = "";
+    if (m.media_hash) {
+      const url = `/api/media?hash=${encodeURIComponent(m.media_hash)}&token=${encodeURIComponent(TOKEN)}`;
+      if ((m.media_mime || "").startsWith("image/")) {
+        media = `<img class="media" loading="lazy" src="${esc(url)}" data-full="${esc(url)}" alt="">`;
+      } else {
+        media = `<a class="file" target="_blank" rel="noopener"
+          href="${esc(url + "&download=" + encodeURIComponent((m.wa_id || "file")))}">📎 ${esc(m.type)}</a>`;
+      }
+    }
+    const sender = (!m.from_me && isGroup(m.chat))
+      ? `<div class="sender">${esc(m.push_name || jidNum(m.sender))}</div>` : "";
+    const vo = m.view_once ? `<span class="badge vo">VIEW ONCE · kept</span>` : "";
+    const del = m.revoked ? `<span class="badge del">deleted for everyone · kept</span>` : "";
+    const body = esc(m.text || m.caption || "");
+    return `${out}<div class="msg ${cls}">${sender}<div class="text">${body}</div>${media}${vo}${del}
+      <span class="stamp">${fmtTime(m.ts)}</span></div>`;
+  }).join("");
+  box.innerHTML = html;
+  box.querySelectorAll("img.media").forEach(img => img.addEventListener("click", () => openViewer(img.dataset.full)));
+  if (scroll) box.scrollTop = box.scrollHeight;
+}
+
+/* ---------- search ---------- */
+let searchTimer = null;
+$("search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(runSearch, 350);
+});
+
+async function runSearch() {
+  const q = $("search").value.trim();
+  if (!q) { searchMode = false; loadChats(); return; }
+  searchMode = true;
+  let hits = [];
+  try { hits = await (await api("/api/search?q=" + encodeURIComponent(q))).json(); } catch (e) { hits = []; }
+  $("list").innerHTML = hits.length ? hits.map(m => `
+    <div class="chat-item" data-chat="${esc(m.chat)}">
+      <div class="avatar" style="${avatarStyle(m.chat)}">${esc(initials(m.chat))}</div>
+      <div class="meta">
+        <div class="top"><span class="name">${esc(chatLabel(m.chat))}</span>
+          <span class="time">${fmtTime(m.ts)}</span></div>
+        <div class="preview">${esc(m.text || m.caption || m.type)}</div>
+      </div>
+    </div>`).join("")
+    : `<div class="empty">No matches for “${esc(q)}”.</div>`;
+  $("list").querySelectorAll(".chat-item").forEach(el =>
+    el.addEventListener("click", () => openChat(el.dataset.chat)));
+}
+
+/* ---------- send ---------- */
+$("composer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("input").value.trim();
+  if (!text || !currentChat) return;
+  $("input").value = "";
+  try {
+    const res = await api("/api/send", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({chat: currentChat, text})
+    });
+    if (!res.ok) alert("Send failed: " + await res.text());
+  } catch (err) { alert("Send failed: " + err); }
+  loadMessages(true);
+});
+
+/* ---------- media viewer ---------- */
+function openViewer(url) {
+  $("viewerImg").src = url;
+  $("viewerDl").href = url;
+  $("viewer").classList.remove("hidden");
+}
+$("viewerClose").addEventListener("click", () => $("viewer").classList.add("hidden"));
+$("viewer").addEventListener("click", (e) => { if (e.target.id === "viewer") $("viewer").classList.add("hidden"); });
+
+$("back").addEventListener("click", () => {
+  $("chatPane").classList.add("hidden");
+  currentChat = null;
+  clearInterval(msgTimer);
+});
+
+/* ---------- boot ---------- */
+loadStatus();
+loadChats();
+setInterval(loadStatus, 5000);
+setInterval(loadChats, 10000);
+</script>
+</body>
+</html>

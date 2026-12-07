@@ -18,3 +18,10 @@ wa-bot-data/
 *.swp
 .idea/
 .vscode/
+
+# Android app build output
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/src/main/jniLibs/

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CIRCEWA</string>
+    <string name="status_stopped">Archiver stopped</string>
+    <string name="status_running">Archiver running</string>
+    <string name="pair_hint">Phone number with country code</string>
+    <string name="search_hint">Search archived messages</string>
+    <string name="chat_hint">Chat JID (e.g. 9198…@s.whatsapp.net)</string>
+    <string name="token_hint">Telegram bot token</string>
+    <string name="chat_id_hint">Telegram chat id</string>
+</resources>

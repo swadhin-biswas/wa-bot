@@ -21,6 +21,7 @@ type MessageRow struct {
 	WAID      string
 	ChatJID   string
 	SenderJID string
+	PushName  string
 	FromMe    bool
 	TS        time.Time
 	Type      string
@@ -57,7 +58,7 @@ func OpenArchive(dbPath, mediaDir string) (*Archive, error) {
 	schema := `
 CREATE TABLE IF NOT EXISTS messages(
   wa_id TEXT PRIMARY KEY,
-  chat_jid TEXT, sender_jid TEXT, from_me INTEGER, ts INTEGER,
+  chat_jid TEXT, sender_jid TEXT, push_name TEXT, from_me INTEGER, ts INTEGER,
   type TEXT, text TEXT, caption TEXT,
   media_hash TEXT, media_path TEXT, media_mime TEXT, media_size INTEGER,
   view_once INTEGER DEFAULT 0, is_edit INTEGER DEFAULT 0,
@@ -82,6 +83,24 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(wa_id UNINDEXED, text
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
 	}
+	// Migration for archives created before push_name existed.
+	var hasPushName int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'push_name'`).Scan(&hasPushName)
+	if hasPushName == 0 {
+		if _, err := db.Exec(`ALTER TABLE messages ADD COLUMN push_name TEXT`); err != nil {
+			return nil, err
+		}
+	}
+	// Drop empty protocol/system rows stored by older builds, then resync FTS.
+	if _, err := db.Exec(`DELETE FROM messages
+		WHERE type IN ('protocol','other')
+		  AND COALESCE(text,'') = '' AND COALESCE(caption,'') = ''
+		  AND COALESCE(media_hash,'') = ''`); err != nil {
+		return nil, err
+	}
+	if _, err := db.Exec(`DELETE FROM messages_fts WHERE wa_id NOT IN (SELECT wa_id FROM messages)`); err != nil {
+		return nil, err
+	}
 	return &Archive{db: db, mediaDir: mediaDir}, nil
 }
 
@@ -94,11 +113,11 @@ func (a *Archive) InsertMessage(m MessageRow) (bool, error) {
 		raw = raw[:200_000] + "…(truncated)"
 	}
 	res, err := a.db.Exec(`INSERT OR IGNORE INTO messages
-		(wa_id, chat_jid, sender_jid, from_me, ts, type, text, caption,
+		(wa_id, chat_jid, sender_jid, push_name, from_me, ts, type, text, caption,
 		 media_hash, media_path, media_mime, media_size, view_once, is_edit,
 		 quoted_id, raw_json, inserted_ts)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		m.WAID, m.ChatJID, m.SenderJID, boolInt(m.FromMe), m.TS.UnixMilli(),
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.WAID, m.ChatJID, m.SenderJID, m.PushName, boolInt(m.FromMe), m.TS.UnixMilli(),
 		m.Type, m.Text, m.Caption, m.MediaHash, m.MediaPath, m.MediaMime,
 		m.MediaSize, boolInt(m.ViewOnce), boolInt(m.IsEdit), m.QuotedID,
 		raw, time.Now().UnixMilli())

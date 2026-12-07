@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.CIRCEWA" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#0B3D2E</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#6EE7B7</item>
+        <item name="colorOnPrimaryContainer">#002114</item>
+    </style>
+</resources>

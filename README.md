@@ -39,6 +39,26 @@ without cgo.
 | `wa-bot-android-armv7` | Termux binary (older 32-bit phones) |
 | `wa-bot-linux-amd64` | desktop/server binary |
 
+## Android app
+
+`android/` is a Kotlin Material 3 app that runs the engine as a foreground
+service and shows the archive UI in a local WebView (chat list, media viewer,
+search, chat export, Telegram settings). The UI server binds to
+`127.0.0.1` only and requires a per-install token.
+
+```bash
+# rebuild the engine for the phone and package it into the app
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" \
+  -o android/app/src/main/jniLibs/arm64-v8a/libcircewa.so .
+
+cd android
+./gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Pairing is done in the app (phone number → pairing code). Once paired, the
+app switches to the chat UI automatically.
+
 ## Run on Android (Termux, no root)
 
 1. Install **Termux** from F-Droid (not Play Store) and optionally **Termux:Boot**.

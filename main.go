@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
+	_ "embed"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -42,10 +46,17 @@ type config struct {
 	stats                                     bool
 	markRead                                  bool
 	exportChat, exportFormat, exportOut       string
+	dns                                       string
+	serveAddr, serveToken                     string
 }
+
+//go:embed certs.pem
+var caBundle []byte
 
 func main() {
 	cfg := parseFlags()
+	setupDNS(cfg.dns)
+	setupTLS()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
@@ -108,36 +119,69 @@ func main() {
 		handleEvent(ctx, client, archive, tg, cfg, evt)
 	})
 
+	marker := filepath.Join(filepath.Dir(cfg.mediaDir), "paired")
+	if client.Store.ID != nil {
+		_ = os.WriteFile(marker, []byte("1"), 0o600)
+	}
+	if cfg.serveAddr != "" {
+		go func() {
+			fmt.Println("UI server listening on", cfg.serveAddr)
+			if err := ServeUI(ctx, cfg.serveAddr, cfg.serveToken, archive, client); err != nil {
+				fmt.Println("ui server:", err)
+			}
+		}()
+	}
+
 	if client.Store.ID == nil {
-		qrChan, err := client.GetQRChannel(ctx)
-		if err != nil {
-			fatal("qr channel:", err)
-		}
-		if err := client.Connect(); err != nil {
-			fatal("connect:", err)
-		}
-		paired := false
-		for evt := range qrChan {
-			if evt.Event == "code" {
-				fmt.Println("Scan with WhatsApp > Linked devices, or pass -phone for a pairing code:")
-				qrterminal.GenerateHalfBlock(evt.Code, qr.L, os.Stdout)
-				if cfg.phone != "" && !paired {
-					paired = true
-					go func() {
-						code, err := client.PairPhone(ctx, cfg.phone, true,
-							whatsmeow.PairClientChrome, "Chrome (Linux)")
-						if err != nil {
-							fmt.Println("PairPhone:", err)
-							return
+		for {
+			qrChan, err := client.GetQRChannel(ctx)
+			if err != nil {
+				fatal("qr channel:", err)
+			}
+			if err := client.Connect(); err != nil {
+				fatal("connect:", err)
+			}
+			pairRequested, success := false, false
+			for evt := range qrChan {
+				switch evt.Event {
+				case "code":
+					if cfg.phone != "" {
+						if !pairRequested {
+							pairRequested = true
+							go func() {
+								code, err := client.PairPhone(ctx, cfg.phone, true,
+									whatsmeow.PairClientChrome, "Chrome (Linux)")
+								if err != nil {
+									fmt.Println("PairPhone:", err)
+									return
+								}
+								fmt.Printf("Pairing code: %s\n", code)
+								fmt.Println("WhatsApp > Linked devices > Link with phone number (code expires in ~160s)")
+							}()
 						}
-						fmt.Printf("\nPairing code: %s\nWhatsApp > Linked devices > Link with phone number\n\n", code)
-					}()
+					} else {
+						fmt.Println("Scan with WhatsApp > Linked devices:")
+						qrterminal.GenerateHalfBlock(evt.Code, qr.L, os.Stdout)
+					}
+				case "success":
+					success = true
+				default:
+					fmt.Println("Pairing:", evt.Event)
 				}
-			} else {
-				fmt.Println("Pairing:", evt.Event)
+			}
+			if success || client.Store.ID != nil {
+				fmt.Println("Paired. Archiving started.")
+				_ = os.WriteFile(marker, []byte("1"), 0o600)
+				break
+			}
+			fmt.Println("Pairing window expired, generating a new code…")
+			client.Disconnect()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
 			}
 		}
-		fmt.Println("Paired. Archiving started.")
 	} else {
 		if err := client.Connect(); err != nil {
 			fatal("connect:", err)
@@ -154,6 +198,7 @@ func handleEvent(ctx context.Context, cli *whatsmeow.Client, a *Archive, tg *Tel
 		processMessage(ctx, cli, a, tg, cfg, v)
 	case *events.LoggedOut:
 		fmt.Println("Logged out from WhatsApp; delete the device store and pair again.")
+		_ = os.Remove(filepath.Join(filepath.Dir(cfg.mediaDir), "paired"))
 	case *events.Connected:
 		fmt.Println("Connected to WhatsApp.")
 	case *events.Disconnected:
@@ -179,13 +224,18 @@ func processMessage(ctx context.Context, cli *whatsmeow.Client, a *Archive, tg *
 			kind, text, caption := extractPrimaryText(edited)
 			row := MessageRow{
 				WAID:    waID + "#edit#" + strconv.FormatInt(time.Now().UnixMilli(), 10),
-				ChatJID: chat, SenderJID: sender, FromMe: info.IsFromMe, TS: info.Timestamp,
+				ChatJID: chat, SenderJID: sender, PushName: info.PushName,
+				FromMe: info.IsFromMe, TS: info.Timestamp,
 				Type: "edit:" + kind, Text: text, Caption: caption, IsEdit: true,
 			}
 			storeAndForward(a, tg, cfg, row, nil)
 			_ = a.RecordEvent(waID, "edit", text)
 			return
 		}
+		// Other protocol messages (key distribution, history sync notices, …)
+		// carry no user content: record them without polluting the chat UI.
+		_ = a.RecordEvent(waID, "protocol", fmt.Sprint(p.GetType()))
+		return
 	}
 
 	kind, text, caption := extractPrimaryText(v.Message)
@@ -198,9 +248,9 @@ func processMessage(ctx context.Context, cli *whatsmeow.Client, a *Archive, tg *
 		mtype = "status:" + mtype
 	}
 	row := MessageRow{
-		WAID: waID, ChatJID: chat, SenderJID: sender, FromMe: info.IsFromMe,
-		TS: info.Timestamp, Type: mtype, Text: text, Caption: caption,
-		ViewOnce: v.IsViewOnce, QuotedID: quotedID(v.Message),
+		WAID: waID, ChatJID: chat, SenderJID: sender, PushName: info.PushName,
+		FromMe: info.IsFromMe, TS: info.Timestamp, Type: mtype, Text: text,
+		Caption: caption, ViewOnce: v.IsViewOnce, QuotedID: quotedID(v.Message),
 		RawJSON: rawJSON(v.RawMessage),
 	}
 
@@ -322,6 +372,9 @@ func parseFlags() config {
 	flag.StringVar(&c.exportChat, "export-chat", "", "export one chat and exit")
 	flag.StringVar(&c.exportFormat, "export-format", "html", "export format: html or json")
 	flag.StringVar(&c.exportOut, "export-out", "circewa-export.html", "export output file")
+	flag.StringVar(&c.dns, "dns", envOr("WA_DNS", ""), "comma-separated DNS servers, e.g. 8.8.8.8:53,1.1.1.1:53 (needed on Android)")
+	flag.StringVar(&c.serveAddr, "serve", envOr("CIRCEWA_SERVE", ""), "serve the local UI on this address, e.g. 127.0.0.1:8765")
+	flag.StringVar(&c.serveToken, "serve-token", envOr("CIRCEWA_SERVE_TOKEN", ""), "token required by the local UI API")
 	flag.Parse()
 
 	c.archiveDB = filepath.Join(c.dataDir, "archive.db")
@@ -337,6 +390,48 @@ func parseFlags() config {
 		fatal("create data dir:", err)
 	}
 	return c
+}
+
+// setupTLS installs an embedded CA bundle as the fallback root pool. Android
+// has no readable system CA directory, so Go's x509 verification would
+// otherwise fail with "certificate signed by unknown authority".
+func setupTLS() {
+	pool := x509.NewCertPool()
+	if pool.AppendCertsFromPEM(caBundle) {
+		x509.SetFallbackRoots(pool)
+	}
+}
+
+func setupDNS(servers string) {
+	if servers == "" {
+		return
+	}
+	list := strings.Split(servers, ",")
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var lastErr error
+			for _, s := range list {
+				s = strings.TrimSpace(s)
+				if s == "" {
+					continue
+				}
+				if !strings.Contains(s, ":") {
+					s += ":53"
+				}
+				d := net.Dialer{Timeout: 5 * time.Second}
+				conn, err := d.DialContext(ctx, "udp", s)
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			if lastErr == nil {
+				lastErr = fmt.Errorf("no DNS servers configured")
+			}
+			return nil, lastErr
+		},
+	}
 }
 
 func envOr(k, def string) string {
