@@ -1,0 +1,336 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	qrterminal "github.com/mdp/qrterminal/v3"
+	"google.golang.org/protobuf/encoding/protojson"
+	sqlite3 "modernc.org/sqlite"
+	"rsc.io/qr"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types/events"
+	waLog "go.mau.fi/whatsmeow/util/log"
+)
+
+func init() {
+	// whatsmeow's sqlstore expects a driver named "sqlite3"; modernc is pure Go,
+	// which keeps cross-compilation to Android free of cgo.
+	sql.Register("sqlite3", &sqlite3.Driver{})
+}
+
+type config struct {
+	dataDir, archiveDB, mediaDir, deviceDB    string
+	phone, logLevel                           string
+	telegramToken, telegramChat, telegramMode string
+	telegramMaxMB, mediaMaxMB                 int64
+	telegramIncludeFromMe                     bool
+	selftest                                  bool
+	search                                    string
+	stats                                     bool
+}
+
+func main() {
+	cfg := parseFlags()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	archive, err := OpenArchive(cfg.archiveDB, cfg.mediaDir)
+	if err != nil {
+		fatal("open archive:", err)
+	}
+	defer archive.Close()
+
+	if cfg.selftest {
+		runSelftest(ctx, archive, cfg)
+		return
+	}
+	if cfg.stats {
+		messages, media, pending, _ := archive.Stats()
+		fmt.Printf("messages=%d media=%d pending=%d\n", messages, media, pending)
+		return
+	}
+	if cfg.search != "" {
+		hits, err := archive.Search(cfg.search, 50)
+		if err != nil {
+			fatal("search:", err)
+		}
+		for _, m := range hits {
+			fmt.Printf("%s  %-18s %-24s %s %s\n", m.TS.Format("2006-01-02 15:04"),
+				m.ChatJID, m.Type, truncate(firstNonEmpty(m.Text, m.Caption), 100), m.MediaPath)
+		}
+		fmt.Printf("%d hit(s)\n", len(hits))
+		return
+	}
+
+	var tg *TelegramSender
+	if cfg.telegramToken != "" && cfg.telegramChat != "" {
+		tg = NewTelegramSender(cfg.telegramToken, cfg.telegramChat, cfg.telegramMaxMB*1024*1024, archive)
+		go tg.Run(ctx)
+		fmt.Println("Telegram forwarding:", cfg.telegramMode)
+	}
+
+	dbLog := waLog.Stdout("Database", cfg.logLevel, true)
+	container, err := sqlstore.New(ctx, "sqlite3",
+		"file:"+cfg.deviceDB+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", dbLog)
+	if err != nil {
+		fatal("open device store:", err)
+	}
+	defer container.Close()
+	device, err := container.GetFirstDevice(ctx)
+	if err != nil {
+		fatal("get device:", err)
+	}
+
+	client := whatsmeow.NewClient(device, waLog.Stdout("Client", cfg.logLevel, true))
+	client.AddEventHandler(func(evt any) {
+		handleEvent(ctx, client, archive, tg, cfg, evt)
+	})
+
+	if client.Store.ID == nil {
+		qrChan, err := client.GetQRChannel(ctx)
+		if err != nil {
+			fatal("qr channel:", err)
+		}
+		if err := client.Connect(); err != nil {
+			fatal("connect:", err)
+		}
+		paired := false
+		for evt := range qrChan {
+			if evt.Event == "code" {
+				fmt.Println("Scan with WhatsApp > Linked devices, or pass -phone for a pairing code:")
+				qrterminal.GenerateHalfBlock(evt.Code, qr.L, os.Stdout)
+				if cfg.phone != "" && !paired {
+					paired = true
+					go func() {
+						code, err := client.PairPhone(ctx, cfg.phone, true,
+							whatsmeow.PairClientChrome, "Chrome (Linux)")
+						if err != nil {
+							fmt.Println("PairPhone:", err)
+							return
+						}
+						fmt.Printf("\nPairing code: %s\nWhatsApp > Linked devices > Link with phone number\n\n", code)
+					}()
+				}
+			} else {
+				fmt.Println("Pairing:", evt.Event)
+			}
+		}
+		fmt.Println("Paired. Archiving started.")
+	} else {
+		if err := client.Connect(); err != nil {
+			fatal("connect:", err)
+		}
+	}
+
+	<-ctx.Done()
+	client.Disconnect()
+}
+
+func handleEvent(ctx context.Context, cli *whatsmeow.Client, a *Archive, tg *TelegramSender, cfg config, evt any) {
+	switch v := evt.(type) {
+	case *events.Message:
+		processMessage(ctx, cli, a, tg, cfg, v)
+	case *events.LoggedOut:
+		fmt.Println("Logged out from WhatsApp; delete the device store and pair again.")
+	case *events.Connected:
+		fmt.Println("Connected to WhatsApp.")
+	case *events.Disconnected:
+		fmt.Println("Disconnected; reconnecting…")
+	}
+}
+
+func processMessage(ctx context.Context, cli *whatsmeow.Client, a *Archive, tg *TelegramSender, cfg config, v *events.Message) {
+	if v.Message == nil {
+		return
+	}
+	info := v.Info
+	waID := string(info.ID)
+	chat, sender := info.Chat.String(), info.Sender.String()
+
+	// Revokes are recorded, but the original message is never deleted.
+	if p := v.Message.GetProtocolMessage(); p != nil {
+		if p.GetType() == waE2E.ProtocolMessage_REVOKE {
+			_ = a.RecordEvent(waID, "revoke", p.GetKey().GetID())
+			return
+		}
+		if edited := p.GetEditedMessage(); edited != nil {
+			kind, text, caption := extractPrimaryText(edited)
+			row := MessageRow{
+				WAID:    waID + "#edit#" + strconv.FormatInt(time.Now().UnixMilli(), 10),
+				ChatJID: chat, SenderJID: sender, FromMe: info.IsFromMe, TS: info.Timestamp,
+				Type: "edit:" + kind, Text: text, Caption: caption, IsEdit: true,
+			}
+			storeAndForward(a, tg, cfg, row, nil)
+			_ = a.RecordEvent(waID, "edit", text)
+			return
+		}
+	}
+
+	kind, text, caption := extractPrimaryText(v.Message)
+	mtype := kind
+	if v.IsViewOnce {
+		mtype += ":viewonce"
+	}
+	row := MessageRow{
+		WAID: waID, ChatJID: chat, SenderJID: sender, FromMe: info.IsFromMe,
+		TS: info.Timestamp, Type: mtype, Text: text, Caption: caption,
+		ViewOnce: v.IsViewOnce, QuotedID: quotedID(v.Message),
+		RawJSON: rawJSON(v.RawMessage),
+	}
+
+	var mi *mediaInfo
+	if isMediaKind(kind) {
+		var err error
+		mi, err = downloadMedia(ctx, cli, v.Message)
+		if err != nil {
+			fmt.Println("media download:", err)
+		}
+	}
+	storeAndForward(a, tg, cfg, row, mi)
+}
+
+func storeAndForward(a *Archive, tg *TelegramSender, cfg config, row MessageRow, mi *mediaInfo) {
+	if mi != nil && len(mi.data) > 0 && int64(len(mi.data)) <= cfg.mediaMaxMB*1024*1024 {
+		hash, path, err := a.SaveMedia(mi.data, mi.mime, mi.ext, row.WAID, row.ChatJID, row.TS, row.Type)
+		if err != nil {
+			fmt.Println("save media:", err)
+		} else {
+			row.MediaHash, row.MediaPath, row.MediaMime = hash, path, mi.mime
+			row.MediaSize = int64(len(mi.data))
+		}
+	}
+	inserted, err := a.InsertMessage(row)
+	if err != nil {
+		fmt.Println("archive message:", err)
+		return
+	}
+	if !inserted || tg == nil || !tg.Enabled() {
+		return
+	}
+	if row.FromMe && !cfg.telegramIncludeFromMe {
+		return
+	}
+	switch cfg.telegramMode {
+	case "text", "both":
+		if msg := firstNonEmpty(row.Text, row.Caption); msg != "" {
+			_ = a.Enqueue("text", fmt.Sprintf("[%s] %s: %s", row.ChatJID, row.SenderJID, truncate(msg, 3500)), "", "")
+		}
+	}
+	if cfg.telegramMode == "media" || cfg.telegramMode == "both" {
+		if row.MediaPath != "" {
+			_ = a.Enqueue("media", "", row.MediaPath,
+				fmt.Sprintf("%s | %s | %s", row.Type, row.ChatJID, row.TS.Format(time.RFC3339)))
+		}
+	}
+}
+
+func rawJSON(m *waE2E.Message) string {
+	if m == nil {
+		return ""
+	}
+	b, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(m)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func runSelftest(ctx context.Context, a *Archive, cfg config) {
+	row := MessageRow{
+		WAID: "selftest-1", ChatJID: "123@s.whatsapp.net", SenderJID: "123@s.whatsapp.net",
+		TS: time.Now(), Type: "text", Text: "hello archive selftest",
+	}
+	if _, err := a.InsertMessage(row); err != nil {
+		fatal("insert:", err)
+	}
+	hash, path, err := a.SaveMedia([]byte("fake-image-bytes"), "image/jpeg", ".jpg",
+		row.WAID, row.ChatJID, row.TS, "selftest")
+	if err != nil {
+		fatal("save media:", err)
+	}
+	found, err := a.Search("selftest", 5)
+	if err != nil {
+		fatal("search:", err)
+	}
+	container, err := sqlstore.New(ctx, "sqlite3",
+		"file:"+cfg.deviceDB+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", nil)
+	if err != nil {
+		fatal("device store:", err)
+	}
+	defer container.Close()
+	device, err := container.GetFirstDevice(ctx)
+	if err != nil {
+		fatal("get device:", err)
+	}
+	messages, media, pending, _ := a.Stats()
+	fmt.Printf("SELFTEST OK messages=%d media=%d pending=%d search_hits=%d media_hash=%s media_path=%s device_store_ok=true paired=%v\n",
+		messages, media, pending, len(found), hash, path, device.ID != nil)
+}
+
+func parseFlags() config {
+	home, _ := os.UserHomeDir()
+	c := config{}
+	flag.StringVar(&c.dataDir, "data-dir", envOr("WA_DATA_DIR", filepath.Join(home, "wa-bot-data")), "archive directory")
+	flag.StringVar(&c.phone, "phone", envOr("WA_PHONE", ""), "phone number for pairing-code login (e.g. 9198...)")
+	flag.StringVar(&c.logLevel, "log-level", envOr("WA_LOG_LEVEL", "INFO"), "whatsmeow log level (ERROR/WARN/INFO/DEBUG)")
+	flag.BoolVar(&c.selftest, "selftest", false, "run local self-test and exit")
+	flag.StringVar(&c.search, "search", "", "full-text search the archive and exit")
+	flag.BoolVar(&c.stats, "stats", false, "print archive statistics and exit")
+	flag.Parse()
+
+	c.archiveDB = filepath.Join(c.dataDir, "archive.db")
+	c.mediaDir = filepath.Join(c.dataDir, "media")
+	c.deviceDB = filepath.Join(c.dataDir, "device.db")
+	c.telegramToken = os.Getenv("TELEGRAM_BOT_TOKEN")
+	c.telegramChat = os.Getenv("TELEGRAM_CHAT_ID")
+	c.telegramMode = envOr("TELEGRAM_MODE", "off")
+	c.telegramMaxMB = int64(envInt("TELEGRAM_MAX_MB", 49))
+	c.mediaMaxMB = int64(envInt("MEDIA_MAX_MB", 200))
+	c.telegramIncludeFromMe = envInt("TELEGRAM_INCLUDE_FROM_ME", 0) == 1
+	if err := os.MkdirAll(c.dataDir, 0o700); err != nil {
+		fatal("create data dir:", err)
+	}
+	return c
+}
+
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(k string, def int) int {
+	if v := os.Getenv(k); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func fatal(args ...any) {
+	fmt.Fprintln(os.Stderr, args...)
+	os.Exit(1)
+}

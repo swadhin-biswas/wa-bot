@@ -1,0 +1,20 @@
+# binaries
+/wa-bot
+/wa-bot-android-*
+/wa-bot-linux-*
+/wa-bot-darwin-*
+/wa-bot-windows-*
+*.exe
+
+# runtime data
+wa-bot-data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# editor / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
