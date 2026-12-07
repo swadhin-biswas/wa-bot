@@ -19,8 +19,12 @@ without cgo.
 - Receives every message for your account while paired, including groups
 - Archives text, captions, raw protobuf JSON, and media (image, video, audio,
   document, sticker), view-once included, with SHA-256 deduplication
+- Archives status broadcasts as `status:*` messages
 - Revokes and edits are recorded as events; **originals are never deleted**
+- Read receipts are off by default (`-mark-read` to opt in); presence and typing
+  are never sent
 - Full-text search (SQLite FTS5)
+- Chat export to self-contained HTML or JSON with relative media links
 - Optional Telegram forwarding of text and media (50 MB bot limit)
 
 ## Files
@@ -71,6 +75,8 @@ without cgo.
    ```bash
    ~/wa-bot -stats    -data-dir ~/wa-bot-data
    ~/wa-bot -search "invoice" -data-dir ~/wa-bot-data
+   ~/wa-bot -export-chat 9198...@s.whatsapp.net -export-format html \
+            -export-out chat.html -data-dir ~/wa-bot-data
    ```
 
 Everything lands in `~/wa-bot-data/`:

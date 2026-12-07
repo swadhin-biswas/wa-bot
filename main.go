@@ -20,6 +20,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
@@ -39,6 +40,8 @@ type config struct {
 	selftest                                  bool
 	search                                    string
 	stats                                     bool
+	markRead                                  bool
+	exportChat, exportFormat, exportOut       string
 }
 
 func main() {
@@ -71,6 +74,13 @@ func main() {
 				m.ChatJID, m.Type, truncate(firstNonEmpty(m.Text, m.Caption), 100), m.MediaPath)
 		}
 		fmt.Printf("%d hit(s)\n", len(hits))
+		return
+	}
+	if cfg.exportChat != "" {
+		if err := ExportChat(archive, cfg.exportChat, cfg.exportFormat, cfg.exportOut); err != nil {
+			fatal("export:", err)
+		}
+		fmt.Println("exported to", cfg.exportOut)
 		return
 	}
 
@@ -183,6 +193,10 @@ func processMessage(ctx context.Context, cli *whatsmeow.Client, a *Archive, tg *
 	if v.IsViewOnce {
 		mtype += ":viewonce"
 	}
+	isStatus := chat == "status@broadcast"
+	if isStatus {
+		mtype = "status:" + mtype
+	}
 	row := MessageRow{
 		WAID: waID, ChatJID: chat, SenderJID: sender, FromMe: info.IsFromMe,
 		TS: info.Timestamp, Type: mtype, Text: text, Caption: caption,
@@ -199,6 +213,13 @@ func processMessage(ctx context.Context, cli *whatsmeow.Client, a *Archive, tg *
 		}
 	}
 	storeAndForward(a, tg, cfg, row, mi)
+
+	// Read receipts are off by default; CIRCEWA never sends presence/typing.
+	if cfg.markRead && !info.IsFromMe && !isStatus {
+		if err := cli.MarkRead(ctx, []types.MessageID{info.ID}, info.Timestamp, info.Chat, info.Sender); err != nil {
+			fmt.Println("mark read:", err)
+		}
+	}
 }
 
 func storeAndForward(a *Archive, tg *TelegramSender, cfg config, row MessageRow, mi *mediaInfo) {
@@ -297,6 +318,10 @@ func parseFlags() config {
 	flag.BoolVar(&c.selftest, "selftest", false, "run local self-test and exit")
 	flag.StringVar(&c.search, "search", "", "full-text search the archive and exit")
 	flag.BoolVar(&c.stats, "stats", false, "print archive statistics and exit")
+	flag.BoolVar(&c.markRead, "mark-read", false, "send read receipts (default: never)")
+	flag.StringVar(&c.exportChat, "export-chat", "", "export one chat and exit")
+	flag.StringVar(&c.exportFormat, "export-format", "html", "export format: html or json")
+	flag.StringVar(&c.exportOut, "export-out", "circewa-export.html", "export output file")
 	flag.Parse()
 
 	c.archiveDB = filepath.Join(c.dataDir, "archive.db")

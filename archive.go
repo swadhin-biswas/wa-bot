@@ -217,6 +217,30 @@ func boolInt(b bool) int {
 	return 0
 }
 
+func (a *Archive) MessagesByChat(chat string, limit int) ([]MessageRow, error) {
+	rows, err := a.db.Query(`SELECT wa_id, chat_jid, sender_jid, from_me, ts, type,
+		COALESCE(text,''), COALESCE(caption,''), COALESCE(media_path,''), COALESCE(media_mime,''), view_once
+		FROM messages WHERE chat_jid = ? ORDER BY ts ASC LIMIT ?`, chat, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MessageRow
+	for rows.Next() {
+		var m MessageRow
+		var ts int64
+		var fromMe, viewOnce int
+		if err := rows.Scan(&m.WAID, &m.ChatJID, &m.SenderJID, &fromMe, &ts, &m.Type,
+			&m.Text, &m.Caption, &m.MediaPath, &m.MediaMime, &viewOnce); err != nil {
+			return nil, err
+		}
+		m.FromMe, m.ViewOnce = fromMe == 1, viewOnce == 1
+		m.TS = time.UnixMilli(ts)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 func (a *Archive) String() string {
 	return fmt.Sprintf("Archive(%s)", a.mediaDir)
 }
