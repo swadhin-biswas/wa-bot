@@ -1,5 +1,5 @@
 # Canonical author identities for git shortlog / GitHub attribution.
 # CIRCE's commit trailer uses the GitHub noreply address so the co-author
 # links to @swadhin-biswas; the Gmail address is the public contact.
-CIRCE <swadhin-biswas@users.noreply.github.com> <swadhinbiswas.github@gmail.com>
+CIRCE <swadhinbiswas.github@gmail.com> <swadhin-biswas@users.noreply.github.com>
 Swadhin Biswas <swadhinbiswas.cse@gmail.com> <swadhinbiswas@users.noreply.github.com>
